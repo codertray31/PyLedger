@@ -2,23 +2,15 @@ import sys
 import os
 import subprocess
 import re
+import json
 from decimal import Decimal, InvalidOperation
 from datetime import date
-
-
-def clear_screen():
-    if os.name == "nt":
-        subprocess.run(["cmd", "/c", "cls"])
-    else:
-        subprocess.run(["clear"])
-
 
 def has_transactions(transactions: list) -> bool:
     if not transactions:
         print("No transactions available.")
         return False
     return True
-
 
 def get_transaction_id(option: str, transactions: list) -> int | None:
     actions = {
