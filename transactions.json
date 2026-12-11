@@ -1,0 +1,13 @@
+{
+    "next_id": 2,
+    "transactions": [
+        {
+            "id": 1,
+            "description": "Iphone",
+            "amount": "17000",
+            "type": "income",
+            "category": "Electronics",
+            "date": "2004-01-10"
+        }
+    ]
+}

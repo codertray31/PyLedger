@@ -1,23 +1,17 @@
 import sys
-import os
-import subprocess
-import re
 import json
+import os
+from models.transaction import Transaction
+from services.ledger import Ledger
 from decimal import Decimal, InvalidOperation
-from datetime import date
 
-def has_transactions(transactions: list) -> bool:
-    if not transactions:
-        print("No transactions available.")
-        return False
-    return True
-
-def get_transaction_id(option: str, transactions: list) -> int | None:
+def get_transaction_id(option: str, transactions: list[Transaction]) -> int | None:
     actions = {
         "3": "search for",
         "4": "edit",
         "5": "delete"
     }
+
     while True:
         try:
             transaction_id = int(input(
@@ -37,7 +31,7 @@ def get_transaction_id(option: str, transactions: list) -> int | None:
             continue
 
         if not any(
-            transaction_id == transaction["id"]
+            transaction_id == transaction.transaction_id
             for transaction in transactions
         ):
             print(f"Transaction #{transaction_id} was not found.")
@@ -45,14 +39,29 @@ def get_transaction_id(option: str, transactions: list) -> int | None:
 
         return transaction_id
 
+def get_new_value(field: str) -> str | Decimal:
+    match field:
+        case "description":
+            return get_description()
+        case "amount":
+            return get_amount()
+        case "type":
+            return get_type()
+        case "category":
+            return get_category()
+        case "date":
+            return get_date()
+        case _:
+            raise ValueError("Invalid field.")
+
 
 def get_string(key: str) -> str:
     while True:
-        string = input(f"{key.capitalize()}: ").strip()
-        if not string:
-            print(f"{key.capitalize()} cannot be empty. Please try again.")
-            continue
-        return string
+        try:
+            value = input(f"{key.capitalize()}: ")
+            return Transaction.validate_string(value, key.capitalize())
+        except ValueError as error:
+            print(f"{error} Please try again.")
 
 
 def get_description() -> str:
@@ -64,95 +73,39 @@ def get_category() -> str:
 
 
 def get_amount() -> Decimal:
-    error_message = (
-        "\nInvalid amount. The amount must meet the following criteria:\n"
-        "- Must be a valid, finite number.\n"
-        "- Must be greater than zero.\n"
-        "- Must contain no more than two decimal places.\n"
-        "Please try again.\n"
-    )
     while True:
         try:
             amount = Decimal(input("Enter amount (JMD): "))
-            if (
-                not amount.is_finite()
-                or amount <= 0
-                or amount.as_tuple().exponent < -2
-            ):
-                print(error_message)
-                continue
-            return amount
+            return Transaction.validate_amount(amount)
         except InvalidOperation:
-            print(error_message)
+            print("Please enter a valid number.")
+        except ValueError as error:
+            print(f"{error} Please try again.")
 
 
 def get_type() -> str:
-    choices = ["income", "expense"]
     while True:
-        type_ = input("Type (Income or expense): ").strip().lower()
-        if type_ not in choices:
-            print("The transaction type must be either income or expense.")
-            continue
-        return type_
+        try:
+            value = input("Type (Income or expense): ")
+            return Transaction.validate_type(value)
+        except ValueError as error:
+            print(f"{error} Please try again.")
 
 
 def get_date() -> str:
     while True:
-        d = re.fullmatch(
-            r"[0-9]{4}-[0-9]{2}-[0-9]{2}",
-            input("Enter the date of transaction (YYYY-MM-DD): ").strip()
-        )
-        if d is None:
-            print("Date must follow the format YYYY-MM-DD.")
-            continue
         try:
-            return str(date.fromisoformat(d.group()))
-        except ValueError:
-            print("This date is not on the calendar. Please try again.")
+            value = input("Enter the date of transaction (YYYY-MM-DD): ")
+            return Transaction.validate_date(value)
+        except ValueError as error:
+            print(f"{error} Please try again.")
 
-
-def add_transaction(transaction_id: int) -> dict:
-    print("\n========== ADD TRANSACTION ==========\n")
-    transaction = {
-        "description": get_description(),
-        "amount": get_amount(),
-        "type": get_type(),
-        "category": get_category(),
-        "date": get_date(),
-        "id": transaction_id
-    }
-    return transaction
-
-
-def view_transactions(transactions):
+def view_transactions(transactions: list[Transaction]) -> None:
     print("\n========== ALL TRANSACTIONS ==========\n")
     for transaction in transactions:
-        print(
-            f"ID: {transaction['id']}\n"
-            f"Description: {transaction['description']}\n"
-            f"Amount: JMD {transaction['amount']:,.2f}\n"
-            f"Type: {transaction['type'].capitalize()}\n"
-            f"Category: {transaction['category']}\n"
-            f"Date: {transaction['date']}\n"
-        )
+        print(transaction)
         print("-" * 40)
     print(f"The total number of transactions is {len(transactions)}.")
-
-
-def search_transactions(transaction_id: int, transactions):
-    for transaction in transactions:
-        if transaction_id == transaction["id"]:
-            print("-" * 40)
-            return (
-                f"\nID: {transaction['id']}\n"
-                f"Description: {transaction['description']}\n"
-                f"Amount: JMD {transaction['amount']:,.2f}\n"
-                f"Type: {transaction['type'].capitalize()}\n"
-                f"Category: {transaction['category']}\n"
-                f"Date: {transaction['date']}\n"
-            )
-    return f"The transaction with ID {transaction_id} is not found."
-
 
 def field_to_edit() -> str:
     editable_fields = ["description", "amount", "type", "category", "date"]
@@ -163,37 +116,85 @@ def field_to_edit() -> str:
             continue
         return field
 
+def save_transactions(transactions: list[Transaction], next_id: int) -> None:
+    filename = "transactions.json"
+    temp_filename = "transactions.tmp"
+    trans = []
 
-def edit_transaction(transaction_id: int, transactions):
     for transaction in transactions:
-        if transaction_id == transaction["id"]:
-            field = field_to_edit()
-            match field:
-                case "description":
-                    transaction[field] = get_description()
-                case "amount":
-                    transaction[field] = get_amount()
-                case "type":
-                    transaction[field] = get_type()
-                case "category":
-                    transaction[field] = get_category()
-                case "date":
-                    transaction[field] = get_date()
-            print(f"Transaction #{transaction_id} successfully updated.")
-            return
-    print(f"The transaction with ID {transaction_id} is not found.")
+        t = transaction.to_dict()
+        trans.append(t)
+
+    data = {"next_id": next_id, "transactions": trans}
+
+    try:
+        with open(temp_filename, "w", encoding="utf-8") as file:
+            json.dump(data, file, indent=4)
+        os.replace(temp_filename, filename)
+    except OSError as error:
+        sys.exit(f"Unable to save transactions: {error}. Changes were not saved.")
 
 
-def delete_transaction(transaction_id: int, transactions):
+def load_transactions() -> dict:
+    filename = "transactions.json"
+    transactions = []
+    try:
+        with open(filename, "r", encoding="utf-8") as file:
+            data = json.load(file)
+    except FileNotFoundError:
+        return {"next_id": 1, "transactions": []}
+    except (json.JSONDecodeError, UnicodeError):
+        sys.exit("The transactions file is empty or corrupted. Original file preserved.")
+    except OSError as error:
+        sys.exit(f"Unable to read transactions: {error}")
+
+    try:
+        validate_saved_data(data)
+        for transaction in data["transactions"]:
+            transactions.append(
+                Transaction(
+                    transaction["id"],
+                    transaction["description"],
+                    Decimal(transaction["amount"]),
+                    transaction["type"],
+                    transaction["category"],
+                    transaction["date"]
+                )
+            )
+        data['transactions'] = transactions
+    except (KeyError, TypeError, ValueError, InvalidOperation) as error:
+        sys.exit(f"Invalid saved transaction data: {error}. Original file preserved.")
+
+    return data
+
+def validate_saved_data(data: dict) -> None:
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object")
+
+    next_id = data["next_id"]
+    transactions = data["transactions"]
+    if type(next_id) is not int or next_id < 1:
+        raise ValueError("next_id must be a positive integer")
+    if not isinstance(transactions, list):
+        raise ValueError("transactions must be a list")
+
+    seen_ids = set()
     for transaction in transactions:
-        if transaction_id == transaction["id"]:
-            transactions.remove(transaction)
-            print(f"Transaction #{transaction_id} has been removed.")
-            return
-    print(f"The transaction with ID {transaction_id} is not found.")
+        if not isinstance(transaction, dict):
+            raise ValueError("Each transaction must be a dictionary")
+
+        transaction_id = transaction["id"]
+        if type(transaction_id) is not int or not 0 < transaction_id < next_id:
+            raise ValueError("Invalid transaction ID or next_id")
+        if transaction_id in seen_ids:
+            raise ValueError("Duplicate transaction ID")
+        seen_ids.add(transaction_id)
+
+        if not isinstance(transaction["amount"], str):
+            raise ValueError("Saved amount must be a string")
 
 
-def display_menu():
+def display_menu() -> None:
     print("""
 ========== PYLEDGER ==========
 Personal Finance Management System
@@ -207,39 +208,72 @@ Personal Finance Management System
 """)
 
 
-def main():
-    next_id = 1
-    transactions = []
+def main() -> None:
+    data = load_transactions()
+    ledger = Ledger(
+         next_id=data["next_id"],
+         transactions=data["transactions"]
+    )
 
     while True:
         display_menu()
         option = input("Select an option: ").strip()
 
         if option in ("2", "3", "4", "5"):
-            if not has_transactions(transactions):
+            if not ledger.has_transactions():
+                print("No transactions available.")
                 input("\nPress Enter to return to the menu...")
                 continue
 
+        transaction_id = None
         if option in ("3", "4", "5"):
-            transaction_id = get_transaction_id(option, transactions)
+            transaction_id = get_transaction_id(option, ledger.get_transactions())
             if transaction_id is None:
                 input("\nPress Enter to return to the menu...")
                 continue
 
         match option:
             case "1":
-                transactions.append(add_transaction(next_id))
-                print(f"\nTransaction #{next_id} successfully added.")
-                next_id += 1
+                transaction = ledger.add_transaction(
+                    get_description(),
+                    get_amount(),
+                    get_type(),
+                    get_category(),
+                    get_date()
+                )
+                save_transactions(ledger.get_transactions(), ledger.next_id)
+                print(f"\nTransaction #{transaction.transaction_id} successfully added.")
             case "2":
-                view_transactions(transactions)
+                view_transactions(ledger.get_transactions())
             case "3":
+                if transaction_id is None:
+                    continue
                 print("\n")
-                print(search_transactions(transaction_id, transactions))
+                result = ledger.search_transactions(transaction_id)
+                if result is None:
+                    print(f"Transaction with id {transaction_id} is not found.")
+                else:
+                    print("-" * 40)
+                    print(result)
+
             case "4":
-                edit_transaction(transaction_id, transactions)
+                if transaction_id is None:
+                    continue
+                field = field_to_edit()
+                value = get_new_value(field)
+                if ledger.edit_transaction(transaction_id, field, value):
+                    save_transactions(ledger.get_transactions(), ledger.next_id)
+                    print(f"Transaction #{transaction_id} successfully updated.")
+                else:
+                    print(f"Unable to update transaction #{transaction_id}.")
             case "5":
-                delete_transaction(transaction_id, transactions)
+                if transaction_id is None:
+                    continue
+                if ledger.delete_transaction(transaction_id):
+                    save_transactions(ledger.get_transactions(), ledger.next_id)
+                    print(f"Transaction #{transaction_id} has been removed.")
+                else:
+                    print(f"Transaction #{transaction_id} was not found.")
             case "0":
                 print("Thanks for using PyLedger.")
                 sys.exit(0)
@@ -247,6 +281,7 @@ def main():
                 print("Invalid option. Please select 1-5 or 0 to exit.")
 
         input("\nPress Enter to return to the menu...")
+
 
 if __name__ == "__main__":
     main()
